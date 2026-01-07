@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>C Hangman (Client-Server)</title>
+    <style>
+        body {
+            background-color: #1e1e1e;
+            color: #0f0;
+            font-family: 'Courier New', Courier, monospace;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            margin: 0;
+            user-select: none;
+        }
+
+        h1 {
+            margin-bottom: 10px;
+            text-shadow: 0 0 5px #0f0;
+        }
+
+        .server-status {
+            font-size: 12px;
+            color: #888;
+            margin-bottom: 20px;
+        }
+
+        .server-status.connected {
+            color: #0f0;
+        }
+
+        .server-status.error {
+            color: #f00;
+        }
+
+        #ascii-art {
+            background-color: #000;
+            border: 2px solid #0f0;
+            padding: 20px;
+            white-space: pre;
+            font-weight: bold;
+            font-size: 18px;
+            width: 250px;
+            text-align: left;
+            margin-bottom: 20px;
+            box-shadow: 5px 5px 0px #333;
+        }
+
+        #word-display {
+            font-size: 32px;
+            letter-spacing: 15px;
+            margin-bottom: 30px;
+            min-height: 40px;
+        }
+
+        #status {
+            font-size: 18px;
+            margin-bottom: 20px;
+            height: 24px;
+            color: #fff;
+        }
+
+        .keyboard {
+            display: grid;
+            grid-template-columns: repeat(9, 1fr);
+            gap: 8px;
+            max-width: 600px;
+        }
+
+        button {
+            background-color: #000;
+            border: 1px solid #0f0;
+            color: #0f0;
+            padding: 10px 15px;
+            font-family: inherit;
+            font-size: 16px;
+            cursor: pointer;
+            transition: all 0.1s;
+        }
+
+        button:hover:not(:disabled) {
+            background-color: #0f0;
+            color: #000;
+            box-shadow: 0 0 10px #0f0;
+        }
+
+        button:disabled {
+            border-color: #444;
+            color: #444;
+            background-color: #111;
+            cursor: not-allowed;
+            box-shadow: none;
+        }
+
+        #restart-btn {
+            margin-top: 30px;
+            padding: 10px 30px;
+            background: #fff;
+            color: #000;
+            border: none;
+            display: none;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>C  H A N G M A N</h1>
+    <div class="server-status" id="server-status">Connecting to C server...</div>
+
+    <div id="ascii-art">
+   +---+
+   |   |
+       |
+       |
+       |
+       |
+ =========
+    </div>
+
+    <div id="word-display">_ _ _ _ _ _ _</div>
+    <div id="status">Attempts Left: 6</div>
+
+    <div class="keyboard" id="keyboard"></div>
+
+    <button id="restart-btn" onclick="initGame()">PLAY AGAIN</button>
+
+    <script>
+        const SERVER_URL = 'http://localhost:8080';
+        let gameState = null;
+
+        // ---------------------------------------------------------
+        // SERVER COMMUNICATION
+        // ---------------------------------------------------------
+        async function fetchFromServer(endpoint, method = 'GET', body = null) {
+            try {
+                const options = {
+                    method: method,
+                    headers: {
+                        'Content-Type': 'text/plain'
+                    }
+                };
+                
+                if (body) {
+                    options.body = body;
+                }
+                
+                const response = await fetch(SERVER_URL + endpoint, options);
+                if (!response.ok) throw new Error('Server error');
+                
+                const data = await response.json();
+                updateServerStatus(true);
+                return data;
+            } catch (error) {
+                console.error('Server communication error:', error);
+                updateServerStatus(false);
+                return null;
+            }
+        }
+
+        function updateServerStatus(connected) {
+            const statusEl = document.getElementById('server-status');
+            if (connected) {
+                statusEl.textContent = '● Connected to C Server (Port 8080)';
+                statusEl.className = 'server-status connected';
+            } else {
+                statusEl.textContent = '● Server Offline (Make sure C server is running)';
+                statusEl.className = 'server-status error';
+            }
+        }
+
+        // ---------------------------------------------------------
+        // DISPLAY FUNCTIONS
+        // ---------------------------------------------------------
+        function drawHangman(m) {
+            let head = (m >= 1) ? "O" : " ";
+            let lArm = (m >= 3) ? "/" : " ";
+            let body = (m >= 2) ? "|" : " ";
+            let rArm = (m >= 4) ? "\\" : " ";
+            let lLeg = (m >= 5) ? "/" : " ";
+            let rLeg = (m >= 6) ? "\\" : " ";
+
+            let art = `
+   +---+
+   |   |
+   ${head}   |
+  ${lArm}${body}${rArm}  |
+  ${lLeg} ${rLeg}  |
+       |
+ =========`;
+            document.getElementById('ascii-art').innerText = art;
+        }
+
+        function updateDisplay() {
+            if (!gameState) return;
+            
+            // Display word with spaces
+            const displayText = gameState.displayWord.split('').join(' ');
+            document.getElementById('word-display').innerText = displayText;
+            document.getElementById('status').innerText = `Attempts Left: ${gameState.maxMistakes - gameState.mistakes}`;
+            drawHangman(gameState.mistakes);
+        }
+
+        function disableUsedLetters() {
+            if (!gameState || !gameState.usedLetters) return;
+            
+            const used = gameState.usedLetters.split(',');
+            used.forEach(letter => {
+                const btn = document.querySelector(`button[data-letter="${letter}"]`);
+                if (btn) btn.disabled = true;
+            });
+        }
+
+        // ---------------------------------------------------------
+        // GAME LOGIC
+        // ---------------------------------------------------------
+        async function handleGuess(letter, btnElement) {
+            if (!gameState || gameState.gameOver) return;
+            
+            btnElement.disabled = true;
+            
+            const data = await fetchFromServer('/guess', 'POST', letter);
+            if (!data) return;
+            
+            gameState = data;
+            updateDisplay();
+            disableUsedLetters();
+            
+            if (gameState.gameOver) {
+                if (gameState.won) {
+                    document.getElementById('status').innerText = "YOU WON! EXCELLENT!";
+                    document.getElementById('status').style.color = "#0ff";
+                } else {
+                    document.getElementById('status').innerText = `GAME OVER! The word was: ${gameState.targetWord}`;
+                    document.getElementById('status').style.color = "red";
+                    document.getElementById('word-display').innerText = gameState.targetWord;
+                }
+                
+                const btns = document.querySelectorAll('.keyboard button');
+                btns.forEach(b => b.disabled = true);
+                document.getElementById('restart-btn').style.display = 'block';
+            }
+        }
+
+        // ---------------------------------------------------------
+        // INITIALIZATION
+        // ---------------------------------------------------------
+        async function initGame() {
+            document.getElementById('restart-btn').style.display = 'none';
+            document.getElementById('status').style.color = "#fff";
+            
+            const data = await fetchFromServer('/new');
+            if (!data) {
+                alert('Cannot connect to C server. Make sure it is running on port 8080.');
+                return;
+            }
+            
+            gameState = data;
+            updateDisplay();
+            
+            // Generate keyboard
+            const keyboardDiv = document.getElementById('keyboard');
+            keyboardDiv.innerHTML = '';
+            
+            for (let i = 65; i <= 90; i++) {
+                let char = String.fromCharCode(i);
+                let btn = document.createElement('button');
+                btn.innerText = char;
+                btn.setAttribute('data-letter', char);
+                btn.onclick = function() { handleGuess(char, this); };
+                keyboardDiv.appendChild(btn);
+            }
+        }
+
+        // Start the game on load
+        initGame();
+    </script>
+</body>
+</html>
